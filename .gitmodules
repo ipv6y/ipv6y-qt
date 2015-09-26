@@ -1,0 +1,3 @@
+[submodule "3rdparty/Qt-Socks-Server"]
+	path = 3rdparty/Qt-Socks-Server
+	url = https://github.com/blochbergermax/Qt-Socks-Server.git

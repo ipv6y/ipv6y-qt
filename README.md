@@ -93,3 +93,30 @@ print( $_SERVER[ 'REMOTE_ADDR' ] );
 
 ## Debugging `ip6tables`
 See [iptables debugging](http://backreference.org/2010/06/11/iptables-debugging/)
+
+## Using Remote (SSH)
+
+`ipv6y` can connect to a different host (fe. Linux router) which is then used to apply filtering rules.
+
+Password authentication is not supported. Use public key authentication instead.
+
+To connect to the host `host` as user `user`:
+
+```sh
+ipv6y --ssh user@host
+```
+
+Since an SSH connection is established for each request the performance can be
+vastly improved by setting up a control master connection beforehand.
+
+Add the following to `~/.ssh/config`:
+```
+ControlMaster auto
+ControlPath ~/.ssh/control:%r@%h:%p
+ControlPersist yes
+```
+
+You might need to disconnect manually afterwards:
+```sh
+ssh -O exit user@host
+```

@@ -1,14 +1,29 @@
 #include <libipv6y/bouquet.h>
-#include <libipv6y/ip6tablescommand.h>
+#include <libipv6y/ip6tablescommandfactory.h>
 #include <libipv6y/ipv6yfactory.h>
 
 #include <SocksLib/SocksServer.h>
 
+#include <QtCore/QCommandLineParser>
 #include <QtCore/QCoreApplication>
 #include <QtNetwork/QNetworkInterface>
 
 #include <unistd.h>
 #include <sys/types.h>
+
+enum OS { UnsupportedOS, Linux, OSX };
+
+static OS thisOS()
+{
+#ifdef Q_OS_LINUX
+    return Linux;
+#elif defined( Q_OS_OSX )
+    return OSX;
+#else
+#error Unsupported OS
+    return UnsupportedOS;
+#endif
+}
 
 static QHostAddress randomIPv6Address()
 {
@@ -32,9 +47,116 @@ static QHostAddress randomIPv6Address()
     return QHostAddress();
 }
 
+static QString defaultInterface( const OS os = thisOS() )
+{
+    switch ( os ) {
+        case Linux:
+            return QStringLiteral( "eth0" );
+        case OSX:
+            return QStringLiteral( "en0" );
+        case UnsupportedOS:
+            Q_ASSERT( false );
+    }
+}
+
+static Command addIPv6AddressCommand( const QString &interface,
+                                      const QHostAddress &addr,
+                                      const OS os = thisOS() )
+{
+    Q_ASSERT( !addr.isNull() );
+    switch ( os ) {
+        case Linux: {
+            // Requires root privileges
+            Command cmd( QStringLiteral( "ip" ) );
+            cmd.addArgument( QStringLiteral( "address" ) );
+            cmd.addArgument( QStringLiteral( "add" ) );
+            cmd.addArgument( addr.toString() );
+            cmd.addArgument( QStringLiteral( "dev" ) );
+            cmd.addArgument( interface );
+            return cmd;
+        }
+        case OSX: {
+            // Requires root privileges
+            // I'm not sure if this works well, since it looks like OS X
+            // deprecates additional interfaces and uses the most recently
+            // added. Consider it experimental.
+            Command cmd( QStringLiteral( "ifconfig" ) );
+            cmd.addArgument( interface );
+            cmd.addArgument( QStringLiteral( "inet6" ) );
+            cmd.addArgument( addr.toString() );
+            cmd.addArgument( QStringLiteral( "alias" ) );
+            return cmd;
+        }
+        case UnsupportedOS:
+            Q_ASSERT( false );
+    }
+}
+
 int main( int argc, char *argv[] )
 {
     QCoreApplication app( argc, argv );
+
+    app.setApplicationName( QStringLiteral( "ipv6y" ) );
+    app.setApplicationVersion( QStringLiteral( "1.0.0" ) );
+    app.setOrganizationName( QStringLiteral( "Universit\u00E4t Hamburg" ) );
+    app.setOrganizationDomain(
+        QStringLiteral( "de.uni-hamburg.informatik.svs" ) );
+
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    parser.addVersionOption();
+
+    QCommandLineOption sshOpt(
+        QStringLiteral( "ssh" ),
+        QCoreApplication::translate(
+            "main",
+            "Execute routing commands on remote machine. If not set the local "
+            "machine is used. The used machine needs to be Linux with Kernel "
+            "3.7 or later and configured for IPv6 SNAT. See README for "
+            "details. Password authentication is not supported, use public key "
+            "authentication instead." ),
+        QCoreApplication::translate( "main", "user@host" ) );
+    parser.addOption( sshOpt );
+
+    QCommandLineOption clientInterfaceOpt(
+        QStringLiteral( "client-interface" ),
+        QCoreApplication::translate(
+            "main", "The interface of the client. (Default: %1)" )
+            .arg( defaultInterface() ),
+        QCoreApplication::translate( "main", "interface" ) );
+    clientInterfaceOpt.setDefaultValue( defaultInterface() );
+    parser.addOption( clientInterfaceOpt );
+
+    QCommandLineOption routerInterfaceOpt(
+        QStringLiteral( "router-interface" ),
+        QCoreApplication::translate( "main",
+                                     "The network interface where the "
+                                     "masquerading is applied. If SSH is used, "
+                                     "this will be the outgoing interface of "
+                                     "the remote host. (Default: %1)" )
+            .arg( defaultInterface( Linux ) ),
+        QCoreApplication::translate( "main", "interface" ) );
+    routerInterfaceOpt.setDefaultValue( defaultInterface( Linux ) );
+    parser.addOption( routerInterfaceOpt );
+
+    parser.process( app );
+
+    const bool withSsh = parser.isSet( sshOpt );
+    QString sshUser;
+    QString sshHost;
+    if ( withSsh ) {
+        const QStringList sshArgument =
+            parser.value( sshOpt )
+                .split( QStringLiteral( "@" ), QString::SkipEmptyParts );
+
+        if ( sshArgument.count() != 2 ) {
+            qFatal( "Invalid ssh argument, please use the format: user@host" );
+            return 1;
+        }
+
+        sshUser = sshArgument[ 0 ];
+        sshHost = sshArgument[ 1 ];
+    }
 
     if ( getuid() != 0 && geteuid() != 0 ) {
         qFatal( "You need to be root to run this." );
@@ -42,9 +164,12 @@ int main( int argc, char *argv[] )
     }
 
     const QString table = QStringLiteral( "nat" );
-    const QString outInterface = QStringLiteral( "eth0" );
+    const QString clientInterface = parser.value( clientInterfaceOpt );
+    const QString routerInterface = parser.value( routerInterfaceOpt );
 
-    Ip6tablesCommand flushCmd = Ip6tablesCommand::flushCommand( table );
+    Ip6tablesCommandFactory commandFactory( table, sshUser, sshHost );
+
+    Command flushCmd = commandFactory.getFlushCommand();
     if ( !flushCmd.execute() ) {
         qFatal( "Failed to flush table '%s': %s",
                 qPrintable( table ),
@@ -54,17 +179,17 @@ int main( int argc, char *argv[] )
         qDebug( "Flushed table '%s'", qPrintable( table ) );
     }
 
-    Ip6tablesCommand masquerdeCmd =
-        Ip6tablesCommand::masqueradeCommand( table, outInterface );
+    Command masquerdeCmd =
+        commandFactory.getMasqueradeCommand( routerInterface );
     if ( !masquerdeCmd.execute() ) {
         qFatal(
             "Failed to enable masquerading for interface '%s' in table '%s'",
-            qPrintable( outInterface ),
+            qPrintable( routerInterface ),
             qPrintable( table ) );
         return 1;
     } else {
         qDebug( "Enabled masquerading for interface '%s' in table '%s'",
-                qPrintable( outInterface ),
+                qPrintable( routerInterface ),
                 qPrintable( table ) );
     }
 
@@ -79,18 +204,16 @@ int main( int argc, char *argv[] )
         // We need to add the address to the interface, else we will not receive
         // traffic that is send back from the real server (not the SOCKS server)
         // See: http://www.netfilter.org/documentation/HOWTO/NAT-HOWTO-9.html
-        QStringList ipArgs;
-        ipArgs << QStringLiteral( "address" ) << QStringLiteral( "add" )
-               << addr.toString() << QStringLiteral( "dev" ) << outInterface;
-        Command cmd( QStringLiteral( "ip" ), ipArgs );
+        Command cmd = addIPv6AddressCommand( clientInterface, addr );
         if ( !cmd.execute() ) {
             qWarning( "Failed to add address '%s' to interface '%s'",
                       qPrintable( addr.toString() ),
-                      qPrintable( outInterface ) );
+                      qPrintable( clientInterface ) );
             i--;
             continue;
         }
-        qDebug() << "Added address" << addr << "to interface" << outInterface;
+        qDebug() << "Added address" << addr << "to interface"
+                 << clientInterface;
 
         bouquet.addAddress( addr );
     }
@@ -100,7 +223,7 @@ int main( int argc, char *argv[] )
         return 1;
     }
 
-    IPv6yFactory factory( &bouquet );
+    IPv6yFactory factory( &commandFactory, &bouquet );
 
     SocksServer server;
     server.setConnectionFilterFactory( &factory );

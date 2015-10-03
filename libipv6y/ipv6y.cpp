@@ -1,17 +1,20 @@
 #include "ipv6y.h"
 
 #include "bouquet.h"
-#include "ip6tablescommand.h"
+#include "ip6tablescommandfactory.h"
 
-IPv6y::IPv6y( Bouquet *bouquet,
+IPv6y::IPv6y( const Ip6tablesCommandFactory *commandFactory,
+              Bouquet *bouquet,
               const QHostAddress &clientAddress,
               const quint16 clientPort,
               QObject *parent )
     : ConnectionFilter( clientAddress, clientPort, parent ),
+      m_commandFactory( commandFactory ),
       m_bouquet( bouquet ),
       m_undoCommand( nullptr )
 {
-    Q_ASSERT( bouquet );
+    Q_ASSERT( m_commandFactory );
+    Q_ASSERT( m_bouquet );
 }
 
 IPv6y::~IPv6y()
@@ -30,8 +33,6 @@ bool IPv6y::isConnectionToAddressAllowed( const QHostAddress &address,
 {
     Q_UNUSED( port );
 
-    const QString table = QStringLiteral( "nat" );
-
     if ( m_bouquet->isEmpty() ) {
         qWarning( "Bouquet is empty." );
         return false;
@@ -47,23 +48,24 @@ bool IPv6y::isConnectionToAddressAllowed( const QHostAddress &address,
 
     QHostAddress targetAddress = m_bouquet->takeAddress();
 
-    // FIXME: The protocol is not stored yet...
-    Ip6tablesCommand::Protocol protocol = Ip6tablesCommand::TCP;
+    // FIXME: Support UDP
+    QAbstractSocket::SocketType protocol = QAbstractSocket::TcpSocket;
 
-    Command addRule = Ip6tablesCommand::appendSNATCommand( table,
-                                                           protocol,
-                                                           address,
-                                                           targetAddress );
-    Ip6tablesCommand deleteRule = Ip6tablesCommand::deleteSNATCommand(
-        table, protocol, address, targetAddress );
+    Command cmd = m_commandFactory->getSNATCommand( true,
+                                                    protocol,
+                                                    address,
+                                                    targetAddress );
 
-    if ( !addRule.execute() ) {
+    if ( !cmd.execute() ) {
         qWarning( "Failed to add rule to table '%s': %s",
-                  qPrintable( table ),
-                  qPrintable( addRule.errorString() ) );
+                  qPrintable( m_commandFactory->table() ),
+                  qPrintable( cmd.errorString() ) );
+        return false;
     }
 
-    m_undoCommand = new Ip6tablesCommand( deleteRule );
+    m_undoCommand = new Command( m_commandFactory->getSNATCommand(
+        false, protocol, address, targetAddress ) );
+
     return true;
 }
 

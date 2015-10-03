@@ -25,9 +25,15 @@ public:
 
     QString program() const;
 
+    bool isSsh() const;
+
+    void setSsh( const QString &user, const QString &host );
+
 private:
     QString m_program;
     QStringList m_arguments;
+    QString m_sshUser;
+    QString m_sshHost;
     QString m_errorString;
     QByteArray m_stdOut;
     QByteArray m_stdErr;

@@ -20,6 +20,12 @@ void Command::addArgument( const QString &argument )
 
 QStringList Command::arguments() const
 {
+    if ( isSsh() ) {
+        return QStringList()
+               << QStringLiteral( "%1@%2" ).arg( m_sshUser ).arg( m_sshHost )
+               << ( QStringList() << m_program << m_arguments )
+                      .join( QStringLiteral( " " ) );
+    }
     return m_arguments;
 }
 
@@ -66,5 +72,18 @@ bool Command::execute()
 
 QString Command::program() const
 {
+    if ( isSsh() )
+        return QStringLiteral( "ssh" );
     return m_program;
+}
+
+bool Command::isSsh() const
+{
+    return !m_sshHost.isNull();
+}
+
+void Command::setSsh( const QString &user, const QString &host )
+{
+    m_sshUser = user;
+    m_sshHost = host;
 }

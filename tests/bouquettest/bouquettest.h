@@ -1,7 +1,7 @@
 #ifndef BOUQUETTEST_H
 #define BOUQUETTEST_H
 
-#include <QObject>
+#include <QtCore/QObject>
 
 class BouquetTest : public QObject
 {

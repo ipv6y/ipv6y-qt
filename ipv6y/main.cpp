@@ -234,7 +234,7 @@ int main( int argc, char *argv[] )
         qWarning() << QObject::tr(
             "Failed to start server, maybe the port is in use?. Shutting "
             "down." );
-        app.exit( 1 );
+        return 1;
     }
 
     return app.exec();

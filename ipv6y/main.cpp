@@ -8,9 +8,6 @@
 #include <QtCore/QCoreApplication>
 #include <QtNetwork/QNetworkInterface>
 
-#include <unistd.h>
-#include <sys/types.h>
-
 enum OS { UnsupportedOS, Linux, OSX };
 
 static OS thisOS()
@@ -25,28 +22,6 @@ static OS thisOS()
 #endif
 }
 
-static QHostAddress randomIPv6Address()
-{
-    const QList<QNetworkInterface> &interfaces =
-        QNetworkInterface::allInterfaces();
-    foreach ( const QNetworkInterface &interface, interfaces ) {
-        const QList<QNetworkAddressEntry> addresses =
-            interface.addressEntries();
-        foreach ( const QNetworkAddressEntry &address, addresses ) {
-            const QHostAddress &ipAddress = address.ip();
-            if ( !ipAddress.isNull() && !ipAddress.isLoopback() &&
-                 ipAddress.scopeId().isEmpty() &&
-                 ( ipAddress.protocol() == QAbstractSocket::IPv6Protocol ) ) {
-                QIPv6Address ipv6 = ipAddress.toIPv6Address();
-                ipv6.c[ 14 ] = ( quint8 )( qrand() );
-                ipv6.c[ 15 ] = ( quint8 )( qrand() );
-                return QHostAddress( ipv6 );
-            }
-        }
-    }
-    return QHostAddress();
-}
-
 static QString defaultInterface( const OS os = thisOS() )
 {
     switch ( os ) {
@@ -59,37 +34,38 @@ static QString defaultInterface( const OS os = thisOS() )
     }
 }
 
-static Command addIPv6AddressCommand( const QString &interface,
-                                      const QHostAddress &addr,
-                                      const OS os = thisOS() )
+static bool initBouquet( Bouquet *bouquet,
+                         const QString &interfaceName,
+                         QString *errMsg )
 {
-    Q_ASSERT( !addr.isNull() );
-    switch ( os ) {
-        case Linux: {
-            // Requires root privileges
-            Command cmd( QStringLiteral( "ip" ) );
-            cmd.addArgument( QStringLiteral( "address" ) );
-            cmd.addArgument( QStringLiteral( "add" ) );
-            cmd.addArgument( addr.toString() );
-            cmd.addArgument( QStringLiteral( "dev" ) );
-            cmd.addArgument( interface );
-            return cmd;
-        }
-        case OSX: {
-            // Requires root privileges
-            // I'm not sure if this works well, since it looks like OS X
-            // deprecates additional interfaces and uses the most recently
-            // added. Consider it experimental.
-            Command cmd( QStringLiteral( "ifconfig" ) );
-            cmd.addArgument( interface );
-            cmd.addArgument( QStringLiteral( "inet6" ) );
-            cmd.addArgument( addr.toString() );
-            cmd.addArgument( QStringLiteral( "alias" ) );
-            return cmd;
-        }
-        case UnsupportedOS:
-            Q_ASSERT( false );
+    Q_ASSERT( bouquet );
+    Q_ASSERT( errMsg );
+
+    const QNetworkInterface &interface =
+        QNetworkInterface::interfaceFromName( interfaceName );
+
+    if ( !interface.isValid() ) {
+        *errMsg =
+            QStringLiteral( "Found no interface '%1'" ).arg( interfaceName );
+        return false;
     }
+    if ( ( interface.flags() & QNetworkInterface::IsUp ) !=
+         QNetworkInterface::IsUp ) {
+        *errMsg = QStringLiteral( "Interface '%1' is inactive." )
+                      .arg( interfaceName );
+        return false;
+    }
+    const QList<QNetworkAddressEntry> &addresses = interface.addressEntries();
+    foreach ( const QNetworkAddressEntry &address, addresses ) {
+        // FIXME: Avoid deprecated addresses. Looks like we cannot do that with
+        // Qt, see QTBUG-48589
+        if ( bouquet->addAddress( address.ip() ) ) {
+            qDebug( "Added address: %s",
+                    qPrintable( address.ip().toString() ) );
+        }
+    }
+
+    return true;
 }
 
 int main( int argc, char *argv[] )
@@ -158,14 +134,22 @@ int main( int argc, char *argv[] )
         sshHost = sshArgument[ 1 ];
     }
 
-    if ( getuid() != 0 && geteuid() != 0 ) {
-        qFatal( "You need to be root to run this." );
-        return 1;
-    }
-
     const QString table = QStringLiteral( "nat" );
     const QString clientInterface = parser.value( clientInterfaceOpt );
     const QString routerInterface = parser.value( routerInterfaceOpt );
+
+    Bouquet bouquet;
+    // TODO: add static address(es)
+    QString errMsg;
+    if ( !initBouquet( &bouquet, clientInterface, &errMsg ) ) {
+        qFatal( "%s", qPrintable( errMsg ) );
+        return 1;
+    }
+
+    if ( bouquet.isEmpty() ) {
+        qFatal( "Failed to initialize bouquet." );
+        return 1;
+    }
 
     Ip6tablesCommandFactory commandFactory( table, sshUser, sshHost );
 
@@ -191,36 +175,6 @@ int main( int argc, char *argv[] )
         qDebug( "Enabled masquerading for interface '%s' in table '%s'",
                 qPrintable( routerInterface ),
                 qPrintable( table ) );
-    }
-
-    Bouquet bouquet;
-
-    // FIXME: Initialize bouquet from different source.
-    // Until we have a real source, lets just take an address of one of our
-    // network interfaces and change the last byte randomly.
-    for ( int i = 0; i < 10; ++i ) {
-        const QHostAddress addr = randomIPv6Address();
-
-        // We need to add the address to the interface, else we will not receive
-        // traffic that is send back from the real server (not the SOCKS server)
-        // See: http://www.netfilter.org/documentation/HOWTO/NAT-HOWTO-9.html
-        Command cmd = addIPv6AddressCommand( clientInterface, addr );
-        if ( !cmd.execute() ) {
-            qWarning( "Failed to add address '%s' to interface '%s'",
-                      qPrintable( addr.toString() ),
-                      qPrintable( clientInterface ) );
-            i--;
-            continue;
-        }
-        qDebug() << "Added address" << addr << "to interface"
-                 << clientInterface;
-
-        bouquet.addAddress( addr );
-    }
-
-    if ( bouquet.isEmpty() ) {
-        qFatal( "Failed to initialize bouquet." );
-        return 1;
     }
 
     IPv6yFactory factory( &commandFactory, &bouquet );

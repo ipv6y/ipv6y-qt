@@ -15,9 +15,13 @@ public:
 
     bool addAddress( const QHostAddress &address );
 
+    bool addStaticAddress( const QHostAddress &address );
+
     bool contains( const QHostAddress &address ) const;
 
     bool isEmpty() const;
+
+    bool isStatic( const QHostAddress &address ) const;
 
     int size() const;
 
@@ -25,6 +29,7 @@ public:
 
 private:
     QSet<QHostAddress> m_addresses;
+    QSet<QHostAddress> m_staticAddresses;
 };
 
 #endif // BOUQUET_H
